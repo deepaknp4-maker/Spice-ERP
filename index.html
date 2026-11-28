@@ -34,7 +34,7 @@
 </head>
 <body>
 <div class="wrap" id="app"></div>
-
+<script src="modules.js"></script>
 <script>
 /* ===== Settings ===== */
 const API_URL = 'https://script.google.com/macros/s/AKfycbwpv9AgM58E6DXAOf4gQVNVAK5AuuupOEq-EqhYPTAyQ5m9uc8pCGPso9-vg4Pz6lB--Q/exec';
@@ -184,15 +184,7 @@ async function showHome() {
     el('div', { class: 'actions' },
       el('button', { class: 'sec', type: 'button', onclick: () => showChangePassword(false) }, 'Change password'), logout)));
 
-  if (session.role === 'IT') {
-    const holder = el('div', {});
-    app.append(holder);
-    renderUserManagement(holder);
-  } else {
-    app.append(el('div', { class: 'card' }, el('h2', {}, 'Welcome'),
-      el('div', {}, ROLE_TEXT[session.role] || ''),
-      el('p', { class: 'muted' }, 'Your screens will appear here in the next build phases.')));
-  }
+    renderShell(app);
 }
 
 /* ===== IT: user management ===== */
