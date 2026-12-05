@@ -31,10 +31,20 @@ const MASTER_UI = {
   }
 };
 
+const MASTER_EDIT = {
+  items: ['IT', 'MANAGER'],
+  suppliers: ['IT', 'MANAGER', 'ACCOUNTS'],
+  customers: ['IT', 'MANAGER', 'ACCOUNTS'],
+  locations: ['IT', 'MANAGER', 'ACCOUNTS']
+};
+const MASTER_DELETE = ['IT', 'MANAGER'];
+
 function renderShell(root) {
   const tabs = [];
   if (session.role === 'IT') tabs.push({ id: 'users', label: 'Users' });
   tabs.push({ id: 'gr', label: 'Goods Receipts' });
+  tabs.push({ id: 'issue', label: 'Issues' });
+  tabs.push({ id: 'stock', label: 'Stock' });
   ['items', 'suppliers', 'customers', 'locations'].forEach(k => tabs.push({ id: k, label: MASTER_UI[k].title }));
 
   const bar = el('div', { class: 'actions', style: 'margin-bottom:12px' });
@@ -45,6 +55,8 @@ function renderShell(root) {
     body.replaceChildren();
     if (id === 'users') renderUserManagement(body);
     else if (id === 'gr') renderGR(body);
+    else if (id === 'issue') renderIssues(body);
+    else if (id === 'stock') renderStock(body);
     else renderMaster(body, id);
   }
 
@@ -62,7 +74,8 @@ function renderShell(root) {
 
 async function renderMaster(root, key) {
   const ui = MASTER_UI[key];
-  const canEdit = ['IT', 'MANAGER'].includes(session.role);
+  const canEdit = MASTER_EDIT[key].includes(session.role);
+  const canDelete = MASTER_DELETE.includes(session.role);
   root.replaceChildren(el('div', { class: 'card muted' }, 'Loading...'));
   const j = await api('masterList', { master: key });
   if (!j.ok) { root.replaceChildren(el('div', { class: 'card err' }, j.error)); return; }
@@ -134,9 +147,10 @@ async function renderMaster(root, key) {
       .forEach(r => {
         const tr = el('tr', {}, ui.fields.map(f => el('td', {}, String(r.values[f.k] === undefined || r.values[f.k] === null ? '' : r.values[f.k]))));
         if (canEdit) {
-          tr.append(el('td', {}, el('div', { class: 'actions' },
-            el('button', { class: 'sec', type: 'button', onclick: () => startEdit(r) }, 'Edit'),
-            el('button', { class: 'danger', type: 'button', onclick: () => doDelete(r) }, 'Delete'))));
+          const acts = el('div', { class: 'actions' },
+            el('button', { class: 'sec', type: 'button', onclick: () => startEdit(r) }, 'Edit'));
+          if (canDelete) acts.append(el('button', { class: 'danger', type: 'button', onclick: () => doDelete(r) }, 'Delete'));
+          tr.append(el('td', {}, acts));
         }
         tbody.append(tr);
       });
@@ -369,4 +383,236 @@ async function renderGRForm(root, existing) {
         field('Customs duty', fCust), field('Clearing charge', fClr)),
       el('div', { style: 'margin-top:14px' }, totals)),
     el('div', { class: 'card' }, msg, el('div', { class: 'actions' }, submit, el('button', { class: 'sec', type: 'button', onclick: back }, 'Cancel'))));
+}
+
+/* ===== Issues (stock out / transfer) ===== */
+const ISSUE_TYPES = ['For grinding', 'Raw sale', 'To supermarket'];
+
+async function renderIssues(root) {
+  root.replaceChildren(el('div', { class: 'card muted' }, 'Loading...'));
+  const j = await api('issueList', {});
+  if (!j.ok) { root.replaceChildren(el('div', { class: 'card err' }, j.error)); return; }
+
+  const filter = el('select', {}, ['All', 'Pending', 'Approved', 'Rejected'].map(s => el('option', { value: s }, s)));
+  filter.value = session.role === 'ACCOUNTS' ? 'Pending' : 'All';
+  const search = el('input', { type: 'text', placeholder: 'Search issue no, destination...' });
+  const tbody = el('tbody', {});
+
+  function draw() {
+    const q = search.value.trim().toLowerCase();
+    tbody.replaceChildren();
+    j.rows.filter(r => (filter.value === 'All' || r.status === filter.value) &&
+        (!q || [r.issueNo, r.destName, r.type].join(' ').toLowerCase().includes(q)))
+      .forEach(r => tbody.append(el('tr', {},
+        el('td', {}, r.issueNo), el('td', {}, r.date), el('td', {}, r.type), el('td', {}, r.sourceName),
+        el('td', {}, r.destName), el('td', {}, statusBadge(r.status)), el('td', {}, r.createdBy),
+        el('td', {}, el('button', { class: 'sec', type: 'button', onclick: () => showIssue(root, r.issueNo) }, 'Open')))));
+    if (!tbody.children.length) tbody.append(el('tr', {}, el('td', { colspan: '8', class: 'muted' }, 'No issues found.')));
+  }
+  filter.addEventListener('change', draw);
+  search.addEventListener('input', draw);
+  draw();
+
+  const top = el('div', { class: 'actions', style: 'margin-bottom:10px' }, filter, search);
+  top.style.alignItems = 'center';
+  if (session.role === 'ADMIN') top.append(el('button', { type: 'button', onclick: () => renderIssueForm(root, null) }, 'New Issue'));
+
+  root.replaceChildren(el('div', { class: 'card' },
+    el('h2', {}, 'Issues (' + j.rows.length + ')'), top,
+    el('div', { class: 'scroll' }, el('table', {},
+      el('thead', {}, el('tr', {}, ['Issue No', 'Date', 'Type', 'From', 'To', 'Status', 'Created by', ''].map(h => el('th', {}, h)))),
+      tbody))));
+}
+
+async function showIssue(root, issueNo) {
+  root.replaceChildren(el('div', { class: 'card muted' }, 'Loading...'));
+  const j = await api('issueGet', { issueNo: issueNo });
+  if (!j.ok) { root.replaceChildren(el('div', { class: 'card err' }, j.error), el('button', { class: 'sec', type: 'button', onclick: () => renderIssues(root) }, 'Back')); return; }
+  const g = j.issue;
+  const mine = g.createdBy === session.username;
+  const canEdit = g.status !== 'Approved' && ((session.role === 'ADMIN' && mine) || session.role === 'IT');
+  const canDecide = session.role === 'ACCOUNTS' && g.status === 'Pending';
+  const canDelete = session.role === 'IT';
+  const showCost = session.role !== 'ADMIN';
+
+  const actions = el('div', { class: 'actions', style: 'margin-bottom:12px' },
+    el('button', { class: 'sec', type: 'button', onclick: () => renderIssues(root) }, 'Back to list'));
+  if (canEdit) actions.append(el('button', { type: 'button', onclick: () => renderIssueForm(root, j) }, 'Edit'));
+  if (canDecide) {
+    actions.append(el('button', { type: 'button', onclick: async () => {
+      if (!confirm('Approve ' + g.issueNo + '? The stock will move.')) return;
+      const r = await api('issueApprove', { issueNo: g.issueNo });
+      r.ok ? showIssue(root, g.issueNo) : alert(r.error);
+    } }, 'Approve'));
+    actions.append(el('button', { class: 'danger', type: 'button', onclick: async () => {
+      const reason = prompt('Reason for rejecting ' + g.issueNo + ':');
+      if (!reason) return;
+      const r = await api('issueReject', { issueNo: g.issueNo, reason: reason });
+      r.ok ? showIssue(root, g.issueNo) : alert(r.error);
+    } }, 'Reject'));
+  }
+  if (canDelete) {
+    actions.append(el('button', { class: 'danger', type: 'button', onclick: async () => {
+      if (!confirm('Delete ' + g.issueNo + '? ' + (g.status === 'Approved' ? 'The stock will be put back. ' : '') + 'It is kept in the audit log.')) return;
+      const reason = prompt('Reason for deleting:');
+      if (!reason) return;
+      const r = await api('issueDelete', { issueNo: g.issueNo, reason: reason });
+      r.ok ? renderIssues(root) : alert(r.error);
+    } }, 'Delete'));
+  }
+
+  const kv = (k, v) => el('div', {}, el('div', { class: 'muted', style: 'font-size:12px' }, k), el('div', {}, v === '' || v === null || v === undefined ? '-' : v));
+  const heads = ['Item', 'Qty (kg)', 'Pack size', 'Remarks', 'Taken from GR'];
+  if (showCost) heads.push('Cost / kg (LKR)');
+  const lineRows = j.lines.map(l => {
+    const tr = el('tr', {}, el('td', {}, l.itemName + ' (' + l.form + ')'), el('td', {}, lkr(l.qty)), el('td', {}, l.packSize),
+      el('td', {}, l.remarks), el('td', {}, l.linkedGr));
+    if (showCost) tr.append(el('td', {}, l.cost === null ? '-' : lkr(l.cost)));
+    return tr;
+  });
+
+  root.replaceChildren(
+    el('div', { class: 'card' }, el('h2', {}, g.issueNo), actions,
+      el('div', { class: 'grid' },
+        kv('Status', statusBadge(g.status)), kv('Date', g.date), kv('Type', g.type), kv('From', g.sourceName), kv('To', g.destName),
+        kv('Created by', g.createdBy), kv('Approved by', g.approvedBy), kv('Reject reason', g.rejectReason), kv('Remarks', g.remarks))),
+    el('div', { class: 'card' }, el('h2', {}, 'Items'),
+      el('div', { class: 'scroll' }, el('table', {},
+        el('thead', {}, el('tr', {}, heads.map(h => el('th', {}, h)))), el('tbody', {}, lineRows)))));
+}
+
+async function renderIssueForm(root, existing) {
+  root.replaceChildren(el('div', { class: 'card muted' }, 'Loading...'));
+  const res = await Promise.all([api('masterList', { master: 'locations' }), api('masterList', { master: 'customers' }), api('stockList', {})]);
+  const bad = res.find(x => !x.ok);
+  if (bad) { root.replaceChildren(el('div', { class: 'card err' }, bad.error)); return; }
+  const locs = res[0].rows, custs = res[1].rows, stock = res[2].rows;
+  const stores = locs.filter(r => r.values['Type'] === 'Store');
+  const byType = { 'For grinding': locs.filter(r => r.values['Type'] === 'Grinding Unit'),
+                   'To supermarket': locs.filter(r => r.values['Type'] === 'Supermarket'), 'Raw sale': custs };
+  const back = () => (existing ? showIssue(root, existing.issue.issueNo) : renderIssues(root));
+
+  if (!stores.length) {
+    root.replaceChildren(el('div', { class: 'card' }, el('div', { class: 'err' }, 'Add a Store location first.'),
+      el('button', { class: 'sec', type: 'button', onclick: back }, 'Back')));
+    return;
+  }
+
+  const g = existing ? existing.issue : {};
+  const opts = (rows, ph) => [el('option', { value: '' }, ph)].concat(rows.map(r => el('option', { value: r.id }, r.values['Name'])));
+  const fDate = el('input', { type: 'date' }); fDate.value = g.date || todayStr();
+  const fType = el('select', {}, ISSUE_TYPES.map(t => el('option', { value: t }, t))); fType.value = g.type || ISSUE_TYPES[0];
+  const fSrc = el('select', {}, opts(stores, 'Select store')); fSrc.value = g.sourceId || (stores.length === 1 ? stores[0].id : '');
+  const dstLabel = el('label', {}, 'Destination');
+  const fDst = el('select', {});
+  const fRem = el('input', { type: 'text' }); fRem.value = g.remarks || '';
+
+  const DST_LABEL = { 'For grinding': 'Grinding unit', 'To supermarket': 'Supermarket', 'Raw sale': 'Customer' };
+  function fillDst(keep) {
+    const cur = keep ? fDst.value : '';
+    const rows = byType[fType.value];
+    dstLabel.textContent = DST_LABEL[fType.value];
+    fDst.replaceChildren(...opts(rows, rows.length ? 'Select' : 'None added yet (add it in the lists first)'));
+    fDst.value = cur;
+  }
+  fillDst(false);
+  fDst.value = g.destId || '';
+
+  function itemOpts() {
+    const by = {};
+    stock.filter(s => s.locationId === fSrc.value).forEach(s => {
+      by[s.itemId] = by[s.itemId] || { id: s.itemId, name: s.itemName, form: s.form, qty: 0 };
+      by[s.itemId].qty += s.qty;
+    });
+    return [el('option', { value: '' }, fSrc.value ? 'Select item' : 'Select store first')]
+      .concat(Object.values(by).map(i => el('option', { value: i.id }, i.name + ' (' + i.form + ') - ' + lkr(i.qty) + ' kg available')));
+  }
+
+  const lineRows = [];
+  const tbody = el('tbody', {});
+  function refreshItems() {
+    lineRows.forEach(r => { const cur = r.sel.value; r.sel.replaceChildren(...itemOpts()); r.sel.value = cur; });
+  }
+  function addLine(d) {
+    d = d || {};
+    const sel = el('select', { style: 'min-width:220px' }, itemOpts()); sel.value = d.itemId || '';
+    const r = { sel: sel,
+      qty: el('input', { type: 'number', min: '0', step: 'any', style: 'min-width:90px', value: d.qty ? String(d.qty) : '' }),
+      pack: el('input', { type: 'text', placeholder: 'Optional', style: 'min-width:100px' }),
+      rem: el('input', { type: 'text', placeholder: 'e.g. GRN.5001 (optional)', style: 'min-width:180px' }) };
+    r.pack.value = d.packSize || '';
+    r.rem.value = d.remarks || '';
+    const del = el('button', { class: 'danger', type: 'button' }, 'X');
+    const tr = el('tr', {}, el('td', {}, r.sel), el('td', {}, r.qty), el('td', {}, r.pack), el('td', {}, r.rem), el('td', {}, del));
+    del.addEventListener('click', () => {
+      if (lineRows.length === 1) return;
+      lineRows.splice(lineRows.indexOf(r), 1); tr.remove();
+    });
+    lineRows.push(r); tbody.append(tr);
+  }
+  fType.addEventListener('change', () => fillDst(false));
+  fSrc.addEventListener('change', refreshItems);
+  (existing && existing.lines.length ? existing.lines : [{}]).forEach(addLine);
+
+  const msg = el('div', { class: 'err' });
+  const submit = el('button', { type: 'button' }, existing ? 'Save and resubmit' : 'Submit for approval');
+  submit.addEventListener('click', () => busy(submit, async () => {
+    msg.textContent = '';
+    const r = await api('issueSave', {
+      issueNo: g.issueNo || '',
+      header: { date: fDate.value, type: fType.value, sourceId: fSrc.value, destId: fDst.value, remarks: fRem.value },
+      lines: lineRows.map(x => ({ itemId: x.sel.value, qty: x.qty.value, packSize: x.pack.value, remarks: x.rem.value }))
+    });
+    if (!r.ok) { msg.textContent = r.error; return; }
+    showIssue(root, r.issueNo);
+  }));
+
+  root.replaceChildren(
+    el('div', { class: 'card' }, el('h2', {}, existing ? 'Edit ' + g.issueNo : 'New Issue'),
+      el('div', { class: 'grid' }, field('Date', fDate), field('Issue type', fType), field('Issue from (store)', fSrc),
+        el('div', {}, dstLabel, fDst), field('Remarks (whole issue)', fRem))),
+    el('div', { class: 'card' }, el('h2', {}, 'Items'),
+      el('div', { class: 'scroll' }, el('table', { style: 'min-width:760px' },
+        el('thead', {}, el('tr', {}, ['Item', 'Qty (kg)', 'Pack size', 'Remarks', ''].map(h => el('th', {}, h)))), tbody)),
+      el('div', { style: 'margin-top:10px' }, el('button', { class: 'sec', type: 'button', onclick: () => addLine() }, '+ Add line')),
+      el('div', { class: 'muted', style: 'margin-top:10px;font-size:13px' },
+        'To take stock from one particular GR, type its number in the line remarks, for example GRN.5001. Otherwise the oldest stock is used first.')),
+    el('div', { class: 'card' }, msg, el('div', { class: 'actions' }, submit, el('button', { class: 'sec', type: 'button', onclick: back }, 'Cancel'))));
+}
+
+/* ===== Stock view ===== */
+async function renderStock(root) {
+  root.replaceChildren(el('div', { class: 'card muted' }, 'Loading...'));
+  const j = await api('stockList', {});
+  if (!j.ok) { root.replaceChildren(el('div', { class: 'card err' }, j.error)); return; }
+  const hasCost = session.role !== 'ADMIN';
+
+  const locNames = Array.from(new Set(j.rows.map(r => r.locationName)));
+  const fLoc = el('select', {}, [el('option', { value: '' }, 'All locations')].concat(locNames.map(n => el('option', { value: n }, n))));
+  const search = el('input', { type: 'text', placeholder: 'Search item or GR...' });
+  const tbody = el('tbody', {});
+  const total = el('div', { class: 'muted', style: 'margin-bottom:8px' });
+
+  function draw() {
+    const q = search.value.trim().toLowerCase();
+    tbody.replaceChildren();
+    const rows = j.rows.filter(r => (!fLoc.value || r.locationName === fLoc.value) &&
+      (!q || [r.itemName, r.batch].join(' ').toLowerCase().includes(q)));
+    rows.forEach(r => {
+      const tr = el('tr', {}, el('td', {}, r.locationName), el('td', {}, r.itemName), el('td', {}, r.form), el('td', {}, r.batch), el('td', {}, lkr(r.qty)));
+      if (hasCost) tr.append(el('td', {}, lkr(r.cost)));
+      tbody.append(tr);
+    });
+    if (!rows.length) tbody.append(el('tr', {}, el('td', { colspan: '6', class: 'muted' }, 'No stock found.')));
+    total.textContent = rows.length + ' rows, total ' + lkr(rows.reduce((s, r) => s + r.qty, 0)) + ' kg';
+  }
+  fLoc.addEventListener('change', draw);
+  search.addEventListener('input', draw);
+  draw();
+
+  const heads = ['Location', 'Item', 'Form', 'GR (batch)', 'Qty (kg)'];
+  if (hasCost) heads.push('Cost / kg (LKR)');
+  root.replaceChildren(el('div', { class: 'card' }, el('h2', {}, 'Stock'),
+    el('div', { class: 'actions', style: 'margin-bottom:10px' }, fLoc, search), total,
+    el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, heads.map(h => el('th', {}, h)))), tbody))));
 }
