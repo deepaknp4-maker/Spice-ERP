@@ -44,6 +44,7 @@ function renderShell(root) {
   if (session.role === 'IT') tabs.push({ id: 'users', label: 'Users' });
   tabs.push({ id: 'gr', label: 'Goods Receipts' });
   tabs.push({ id: 'issue', label: 'Issues' });
+  tabs.push({ id: 'mill', label: 'Grinding' });
   tabs.push({ id: 'stock', label: 'Stock' });
   ['items', 'suppliers', 'customers', 'locations'].forEach(k => tabs.push({ id: k, label: MASTER_UI[k].title }));
 
@@ -56,6 +57,7 @@ function renderShell(root) {
     if (id === 'users') renderUserManagement(body);
     else if (id === 'gr') renderGR(body);
     else if (id === 'issue') renderIssues(body);
+    else if (id === 'mill') renderMill(body);
     else if (id === 'stock') renderStock(body);
     else renderMaster(body, id);
   }
@@ -586,6 +588,7 @@ async function renderStock(root) {
   const j = await api('stockList', {});
   if (!j.ok) { root.replaceChildren(el('div', { class: 'card err' }, j.error)); return; }
   const hasCost = session.role !== 'ADMIN';
+  const hasExp = j.rows.some(r => r.expiry);
 
   const locNames = Array.from(new Set(j.rows.map(r => r.locationName)));
   const fLoc = el('select', {}, [el('option', { value: '' }, 'All locations')].concat(locNames.map(n => el('option', { value: n }, n))));
@@ -601,6 +604,7 @@ async function renderStock(root) {
     rows.forEach(r => {
       const tr = el('tr', {}, el('td', {}, r.locationName), el('td', {}, r.itemName), el('td', {}, r.form), el('td', {}, r.batch), el('td', {}, lkr(r.qty)));
       if (hasCost) tr.append(el('td', {}, lkr(r.cost)));
+      if (hasExp) tr.append(el('td', {}, r.expiry || ''));
       tbody.append(tr);
     });
     if (!rows.length) tbody.append(el('tr', {}, el('td', { colspan: '6', class: 'muted' }, 'No stock found.')));
@@ -610,9 +614,186 @@ async function renderStock(root) {
   search.addEventListener('input', draw);
   draw();
 
-  const heads = ['Location', 'Item', 'Form', 'GR (batch)', 'Qty (kg)'];
+  const heads = ['Location', 'Item', 'Form', 'Batch (GR / grinding)', 'Qty (kg)'];
   if (hasCost) heads.push('Cost / kg (LKR)');
+  if (hasExp) heads.push('Expiry');
   root.replaceChildren(el('div', { class: 'card' }, el('h2', {}, 'Stock'),
     el('div', { class: 'actions', style: 'margin-bottom:10px' }, fLoc, search), total,
     el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, heads.map(h => el('th', {}, h)))), tbody))));
+}
+
+/* ===== Grinding ===== */
+function pct(n) { return (Number(n) || 0).toFixed(2) + '%'; }
+
+async function renderMill(root) {
+  root.replaceChildren(el('div', { class: 'card muted' }, 'Loading...'));
+  const j = await api('millList', {});
+  if (!j.ok) { root.replaceChildren(el('div', { class: 'card err' }, j.error)); return; }
+
+  const filter = el('select', {}, ['All', 'Pending', 'Approved', 'Rejected'].map(s => el('option', { value: s }, s)));
+  filter.value = session.role === 'ACCOUNTS' ? 'Pending' : 'All';
+  const search = el('input', { type: 'text', placeholder: 'Search grinding no, item...' });
+  const tbody = el('tbody', {});
+
+  function draw() {
+    const q = search.value.trim().toLowerCase();
+    tbody.replaceChildren();
+    j.rows.filter(r => (filter.value === 'All' || r.status === filter.value) &&
+        (!q || [r.millNo, r.rawName, r.groundName].join(' ').toLowerCase().includes(q)))
+      .forEach(r => tbody.append(el('tr', {},
+        el('td', {}, r.millNo), el('td', {}, r.date), el('td', {}, r.rawName), el('td', {}, lkr(r.qty)),
+        el('td', {}, r.groundName), el('td', {}, lkr(r.obtained)), el('td', {}, pct(r.yieldPct)),
+        el('td', {}, statusBadge(r.status)), el('td', {}, r.createdBy),
+        el('td', {}, el('button', { class: 'sec', type: 'button', onclick: () => showMill(root, r.millNo) }, 'Open')))));
+    if (!tbody.children.length) tbody.append(el('tr', {}, el('td', { colspan: '10', class: 'muted' }, 'No grinding entries found.')));
+  }
+  filter.addEventListener('change', draw);
+  search.addEventListener('input', draw);
+  draw();
+
+  const top = el('div', { class: 'actions', style: 'margin-bottom:10px' }, filter, search);
+  top.style.alignItems = 'center';
+  if (session.role === 'ADMIN') top.append(el('button', { type: 'button', onclick: () => renderMillForm(root, null) }, 'New Grinding Entry'));
+
+  root.replaceChildren(el('div', { class: 'card' },
+    el('h2', {}, 'Grinding (' + j.rows.length + ')'), top,
+    el('div', { class: 'scroll' }, el('table', {},
+      el('thead', {}, el('tr', {}, ['Grinding No', 'Date', 'Raw item', 'Used (kg)', 'Powder', 'Obtained (kg)', 'Yield', 'Status', 'Created by', ''].map(h => el('th', {}, h)))),
+      tbody))));
+}
+
+async function showMill(root, millNo) {
+  root.replaceChildren(el('div', { class: 'card muted' }, 'Loading...'));
+  const j = await api('millGet', { millNo: millNo });
+  if (!j.ok) { root.replaceChildren(el('div', { class: 'card err' }, j.error), el('button', { class: 'sec', type: 'button', onclick: () => renderMill(root) }, 'Back')); return; }
+  const g = j.mill;
+  const mine = g.createdBy === session.username;
+  const canEdit = g.status !== 'Approved' && ((session.role === 'ADMIN' && mine) || session.role === 'IT');
+  const canDecide = session.role === 'ACCOUNTS' && g.status === 'Pending';
+  const canDelete = session.role === 'IT';
+
+  const actions = el('div', { class: 'actions', style: 'margin-bottom:12px' },
+    el('button', { class: 'sec', type: 'button', onclick: () => renderMill(root) }, 'Back to list'));
+  if (canEdit) actions.append(el('button', { type: 'button', onclick: () => renderMillForm(root, j) }, 'Edit'));
+  if (canDecide) {
+    actions.append(el('button', { type: 'button', onclick: async () => {
+      if (!confirm('Approve ' + g.millNo + '? The raw material will be used and the powder added to stock.')) return;
+      const r = await api('millApprove', { millNo: g.millNo });
+      r.ok ? showMill(root, g.millNo) : alert(r.error);
+    } }, 'Approve'));
+    actions.append(el('button', { class: 'danger', type: 'button', onclick: async () => {
+      const reason = prompt('Reason for rejecting ' + g.millNo + ':');
+      if (!reason) return;
+      const r = await api('millReject', { millNo: g.millNo, reason: reason });
+      r.ok ? showMill(root, g.millNo) : alert(r.error);
+    } }, 'Reject'));
+  }
+  if (canDelete) {
+    actions.append(el('button', { class: 'danger', type: 'button', onclick: async () => {
+      if (!confirm('Delete ' + g.millNo + '? ' + (g.status === 'Approved' ? 'The raw material will be put back and the powder removed. ' : '') + 'It is kept in the audit log.')) return;
+      const reason = prompt('Reason for deleting:');
+      if (!reason) return;
+      const r = await api('millDelete', { millNo: g.millNo, reason: reason });
+      r.ok ? renderMill(root) : alert(r.error);
+    } }, 'Delete'));
+  }
+
+  const kv = (k, v) => el('div', {}, el('div', { class: 'muted', style: 'font-size:12px' }, k), el('div', {}, v === '' || v === null || v === undefined ? '-' : v));
+  const grid = el('div', { class: 'grid' },
+    kv('Status', statusBadge(g.status)), kv('Date', g.date), kv('Grinding unit', g.sourceName),
+    kv('Raw item', g.rawName), kv('Used (kg)', lkr(g.qty)), kv('Taken from GR', g.linkedGr),
+    kv('Powder', g.groundName), kv('Obtained (kg)', lkr(g.obtained)), kv('Waste (kg)', lkr(g.waste)), kv('Yield', pct(g.yieldPct)),
+    kv('Powder stored in', g.outputName), kv('Batch no', g.batch), kv('Expiry date', g.expiry),
+    kv('Grinding cost (LKR)', lkr(g.cost)));
+  if (session.role !== 'ADMIN') grid.append(kv('Powder cost / kg (LKR)', g.costPerKg === null ? '-' : lkr(g.costPerKg)));
+  grid.append(kv('Created by', g.createdBy), kv('Approved by', g.approvedBy), kv('Reject reason', g.rejectReason), kv('Remarks', g.remarks));
+
+  root.replaceChildren(el('div', { class: 'card' }, el('h2', {}, g.millNo), actions, grid));
+}
+
+async function renderMillForm(root, existing) {
+  root.replaceChildren(el('div', { class: 'card muted' }, 'Loading...'));
+  const res = await Promise.all([api('masterList', { master: 'locations' }), api('masterList', { master: 'items' }), api('stockList', {})]);
+  const bad = res.find(x => !x.ok);
+  if (bad) { root.replaceChildren(el('div', { class: 'card err' }, bad.error)); return; }
+  const units = res[0].rows.filter(r => r.values['Type'] === 'Grinding Unit');
+  const stores = res[0].rows.filter(r => r.values['Type'] === 'Store');
+  const grounds = res[1].rows.filter(r => r.values['Form'] === 'Ground');
+  const stock = res[2].rows;
+  const back = () => (existing ? showMill(root, existing.mill.millNo) : renderMill(root));
+
+  if (!units.length || !stores.length || !grounds.length) {
+    root.replaceChildren(el('div', { class: 'card' },
+      el('div', { class: 'err' }, 'Add a Grinding Unit and a Store location, and at least one Ground item (for example Chilli with Form: Ground), first.'),
+      el('button', { class: 'sec', type: 'button', onclick: back }, 'Back')));
+    return;
+  }
+
+  const g = existing ? existing.mill : {};
+  const opts = (rows, ph) => [el('option', { value: '' }, ph)].concat(rows.map(r => el('option', { value: r.id }, r.values['Name'])));
+  const num = v => el('input', { type: 'number', min: '0', step: 'any', value: (v === undefined || v === null || v === 0) ? '' : String(v) });
+  const n = v => Number(v) || 0;
+  const ymd = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  const nextYear = new Date(); nextYear.setFullYear(nextYear.getFullYear() + 1);
+
+  const fDate = el('input', { type: 'date' }); fDate.value = g.date || todayStr();
+  const fSrc = el('select', {}, opts(units, 'Select grinding unit')); fSrc.value = g.sourceId || (units.length === 1 ? units[0].id : '');
+  const fRaw = el('select', {});
+  const fGround = el('select', {}, opts(grounds, 'Select powder item')); fGround.value = g.groundItemId || '';
+  const fQty = num(g.qty), fObt = num(g.obtained), fCost = num(g.cost);
+  const fOut = el('select', {}, opts(stores, 'Select store')); fOut.value = g.outputId || (stores.length === 1 ? stores[0].id : '');
+  const fExp = el('input', { type: 'date' }); fExp.value = g.expiry || ymd(nextYear);
+  const fRem = el('input', { type: 'text', placeholder: 'e.g. GRN.5001 (optional)' }); fRem.value = g.remarks || '';
+  const calc = el('div', { class: 'muted' });
+
+  function rawOpts() {
+    const by = {};
+    stock.filter(s => s.locationId === fSrc.value && s.form === 'Raw').forEach(s => {
+      by[s.itemId] = by[s.itemId] || { id: s.itemId, name: s.itemName, qty: 0 };
+      by[s.itemId].qty += s.qty;
+    });
+    return [el('option', { value: '' }, fSrc.value ? 'Select raw item' : 'Select grinding unit first')]
+      .concat(Object.values(by).map(i => el('option', { value: i.id }, i.name + ' - ' + lkr(i.qty) + ' kg available')));
+  }
+  function refreshRaw() { const cur = fRaw.value; fRaw.replaceChildren(...rawOpts()); fRaw.value = cur; }
+  function recalc() {
+    const q = n(fQty.value), o = n(fObt.value);
+    calc.textContent = q > 0 && o > 0 ? 'Waste: ' + lkr(q - o) + ' kg   Yield: ' + pct(o / q * 100) : '';
+  }
+  refreshRaw();
+  fRaw.value = g.rawItemId || '';
+  fSrc.addEventListener('change', refreshRaw);
+  // pick the powder with the same name as the raw item
+  fRaw.addEventListener('change', () => {
+    const rawName = (fRaw.options[fRaw.selectedIndex] || {}).text || '';
+    const match = grounds.find(r => rawName.toLowerCase().startsWith(String(r.values['Name']).toLowerCase() + ' -'));
+    if (match) fGround.value = match.id;
+  });
+  [fQty, fObt].forEach(i => i.addEventListener('input', recalc));
+  recalc();
+
+  const msg = el('div', { class: 'err' });
+  const submit = el('button', { type: 'button' }, existing ? 'Save and resubmit' : 'Submit for approval');
+  submit.addEventListener('click', () => busy(submit, async () => {
+    msg.textContent = '';
+    const r = await api('millSave', {
+      millNo: g.millNo || '',
+      header: { date: fDate.value, sourceId: fSrc.value, rawItemId: fRaw.value, groundItemId: fGround.value, qty: fQty.value,
+                obtained: fObt.value, cost: fCost.value, outputId: fOut.value, expiry: fExp.value, remarks: fRem.value }
+    });
+    if (!r.ok) { msg.textContent = r.error; return; }
+    showMill(root, r.millNo);
+  }));
+
+  root.replaceChildren(
+    el('div', { class: 'card' }, el('h2', {}, existing ? 'Edit ' + g.millNo : 'New Grinding Entry'),
+      el('div', { class: 'grid' }, field('Date', fDate), field('Grinding unit', fSrc), field('Raw item (in the unit)', fRaw),
+        field('Quantity used (kg)', fQty), field('Powder item', fGround), field('Quantity obtained (kg)', fObt)),
+      el('div', { style: 'margin-top:8px' }, calc)),
+    el('div', { class: 'card' }, el('h2', {}, 'Cost, store and expiry'),
+      el('div', { class: 'grid' }, field('Grinding cost (LKR, total)', fCost), field('Store the powder goes to', fOut),
+        field('Expiry date', fExp), field('Remarks', fRem)),
+      el('div', { class: 'muted', style: 'margin-top:10px;font-size:13px' },
+        'The batch number is the grinding number (GRD.xxxx). To use one particular GR, type its number in remarks, for example GRN.5001. Otherwise the oldest stock is used first.')),
+    el('div', { class: 'card' }, msg, el('div', { class: 'actions' }, submit, el('button', { class: 'sec', type: 'button', onclick: back }, 'Cancel'))));
 }
