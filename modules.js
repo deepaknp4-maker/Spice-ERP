@@ -41,12 +41,18 @@ const MASTER_DELETE = ['IT', 'MANAGER'];
 
 function renderShell(root) {
   const tabs = [];
-  if (session.role === 'IT') tabs.push({ id: 'users', label: 'Users' });
-  tabs.push({ id: 'gr', label: 'Goods Receipts' });
-  tabs.push({ id: 'issue', label: 'Issues' });
-  tabs.push({ id: 'mill', label: 'Grinding' });
-  tabs.push({ id: 'stock', label: 'Stock' });
-  ['items', 'suppliers', 'customers', 'locations'].forEach(k => tabs.push({ id: k, label: MASTER_UI[k].title }));
+  if (session.role === 'SALES') {
+    tabs.push({ id: 'sales', label: 'Sales' });
+    tabs.push({ id: 'customers', label: MASTER_UI.customers.title });
+  } else {
+    if (session.role === 'IT') tabs.push({ id: 'users', label: 'Users' });
+    tabs.push({ id: 'gr', label: 'Goods Receipts' });
+    tabs.push({ id: 'issue', label: 'Issues' });
+    tabs.push({ id: 'mill', label: 'Grinding' });
+    if (session.role !== 'ADMIN') tabs.push({ id: 'sales', label: 'Sales' });
+    tabs.push({ id: 'stock', label: 'Stock' });
+    ['items', 'suppliers', 'customers', 'locations'].forEach(k => tabs.push({ id: k, label: MASTER_UI[k].title }));
+  }
 
   const bar = el('div', { class: 'actions', style: 'margin-bottom:12px' });
   const body = el('div', {});
@@ -58,6 +64,7 @@ function renderShell(root) {
     else if (id === 'gr') renderGR(body);
     else if (id === 'issue') renderIssues(body);
     else if (id === 'mill') renderMill(body);
+    else if (id === 'sales') renderSales(body);
     else if (id === 'stock') renderStock(body);
     else renderMaster(body, id);
   }
@@ -69,7 +76,7 @@ function renderShell(root) {
   });
 
   root.append(
-    el('div', { class: 'muted', style: 'margin-bottom:12px' }, ROLE_TEXT[session.role] || ''),
+    el('div', { class: 'muted', style: 'margin-bottom:12px' }, ROLE_TEXT[session.role] || (session.role === 'SALES' ? 'Salesman: create sales bills and see your own bills.' : '')),
     bar, body);
   open(tabs[0].id);
 }
@@ -795,5 +802,260 @@ async function renderMillForm(root, existing) {
         field('Expiry date', fExp), field('Remarks', fRem)),
       el('div', { class: 'muted', style: 'margin-top:10px;font-size:13px' },
         'The batch number is the grinding number (GRD.xxxx). To use one particular GR, type its number in remarks, for example GRN.5001. Otherwise the oldest stock is used first.')),
+    el('div', { class: 'card' }, msg, el('div', { class: 'actions' }, submit, el('button', { class: 'sec', type: 'button', onclick: back }, 'Cancel'))));
+}
+
+/* ===== Sales ===== */
+function payBadge(s) {
+  const color = s === 'Paid' ? 'var(--ok)' : (s === 'Part paid' ? 'var(--primary)' : 'var(--danger)');
+  return el('span', { class: 'badge', style: 'color:' + color }, s);
+}
+
+async function renderSales(root) {
+  root.replaceChildren(el('div', { class: 'card muted' }, 'Loading...'));
+  const j = await api('saleList', {});
+  if (!j.ok) { root.replaceChildren(el('div', { class: 'card err' }, j.error)); return; }
+
+  const filter = el('select', {}, ['All', 'Pending', 'Approved', 'Rejected'].map(s => el('option', { value: s }, s)));
+  filter.value = session.role === 'ACCOUNTS' ? 'Pending' : 'All';
+  const search = el('input', { type: 'text', placeholder: 'Search bill no, customer, salesman...' });
+  const tbody = el('tbody', {});
+
+  function draw() {
+    const q = search.value.trim().toLowerCase();
+    tbody.replaceChildren();
+    j.rows.filter(r => (filter.value === 'All' || r.status === filter.value) &&
+        (!q || [r.billNo, r.customerName, r.salesmanName].join(' ').toLowerCase().includes(q)))
+      .forEach(r => tbody.append(el('tr', {},
+        el('td', {}, r.billNo), el('td', {}, r.date), el('td', {}, r.customerName), el('td', {}, r.salesmanName),
+        el('td', {}, lkr(r.net)), el('td', {}, lkr(r.paid)),
+        el('td', {}, r.status === 'Approved' ? payBadge(r.payStatus) : '-'), el('td', {}, statusBadge(r.status)),
+        el('td', {}, el('button', { class: 'sec', type: 'button', onclick: () => showSale(root, r.billNo) }, 'Open')))));
+    if (!tbody.children.length) tbody.append(el('tr', {}, el('td', { colspan: '9', class: 'muted' }, 'No bills found.')));
+  }
+  filter.addEventListener('change', draw);
+  search.addEventListener('input', draw);
+  draw();
+
+  const top = el('div', { class: 'actions', style: 'margin-bottom:10px' }, filter, search);
+  top.style.alignItems = 'center';
+  if (session.role === 'SALES') top.append(el('button', { type: 'button', onclick: () => renderSaleForm(root, null) }, 'New Bill'));
+  else top.append(el('button', { class: 'sec', type: 'button', onclick: () => renderDues(root) }, 'Customer dues'));
+
+  root.replaceChildren(el('div', { class: 'card' },
+    el('h2', {}, 'Sales bills (' + j.rows.length + ')'), top,
+    el('div', { class: 'scroll' }, el('table', {},
+      el('thead', {}, el('tr', {}, ['Bill No', 'Date', 'Customer', 'Salesman', 'Net (LKR)', 'Paid (LKR)', 'Payment', 'Status', ''].map(h => el('th', {}, h)))),
+      tbody))));
+}
+
+async function renderDues(root) {
+  root.replaceChildren(el('div', { class: 'card muted' }, 'Loading...'));
+  const j = await api('saleDues', {});
+  if (!j.ok) { root.replaceChildren(el('div', { class: 'card err' }, j.error)); return; }
+  const total = j.rows.reduce((s, r) => s + r.due, 0);
+  const rows = j.rows.map(r => el('tr', {},
+    el('td', {}, r.name), el('td', {}, String(r.bills)), el('td', {}, lkr(r.billed)), el('td', {}, lkr(r.paid)),
+    el('td', {}, el('strong', {}, lkr(r.due))), el('td', {}, r.limit > 0 ? lkr(r.limit) : 'No credit')));
+  if (!rows.length) rows.push(el('tr', {}, el('td', { colspan: '6', class: 'muted' }, 'No customer owes anything.')));
+  root.replaceChildren(el('div', { class: 'card' }, el('h2', {}, 'Customer dues'),
+    el('div', { class: 'actions', style: 'margin-bottom:10px' }, el('button', { class: 'sec', type: 'button', onclick: () => renderSales(root) }, 'Back to bills')),
+    el('div', { class: 'muted', style: 'margin-bottom:8px' }, 'Total due: ' + lkr(total) + ' LKR'),
+    el('div', { class: 'scroll' }, el('table', {},
+      el('thead', {}, el('tr', {}, ['Customer', 'Bills', 'Billed (LKR)', 'Paid (LKR)', 'Due (LKR)', 'Credit limit'].map(h => el('th', {}, h)))),
+      el('tbody', {}, rows)))));
+}
+
+async function showSale(root, billNo) {
+  root.replaceChildren(el('div', { class: 'card muted' }, 'Loading...'));
+  const j = await api('saleGet', { billNo: billNo });
+  if (!j.ok) { root.replaceChildren(el('div', { class: 'card err' }, j.error), el('button', { class: 'sec', type: 'button', onclick: () => renderSales(root) }, 'Back')); return; }
+  const g = j.sale;
+  const balance = Math.max(g.net - g.paid, 0);
+  const mine = g.salesman === session.username;
+  const canEdit = g.status !== 'Approved' && ((session.role === 'SALES' && mine) || session.role === 'IT');
+  const canDecide = session.role === 'ACCOUNTS' && g.status === 'Pending';
+  const canReceive = session.role === 'ACCOUNTS' && g.status === 'Approved' && balance > 0.005;
+  const canDelete = session.role === 'IT';
+  const showCost = session.role !== 'SALES' && j.lines.some(l => l.cost !== null);
+
+  const actions = el('div', { class: 'actions', style: 'margin-bottom:12px' },
+    el('button', { class: 'sec', type: 'button', onclick: () => renderSales(root) }, 'Back to list'));
+  if (canEdit) actions.append(el('button', { type: 'button', onclick: () => renderSaleForm(root, j) }, 'Edit'));
+  if (canDecide) {
+    actions.append(el('button', { type: 'button', onclick: async () => {
+      if (!confirm('Approve ' + g.billNo + '? The stock will be taken out.')) return;
+      const r = await api('saleApprove', { billNo: g.billNo });
+      r.ok ? showSale(root, g.billNo) : alert(r.error);
+    } }, 'Approve'));
+    actions.append(el('button', { class: 'danger', type: 'button', onclick: async () => {
+      const reason = prompt('Reason for rejecting ' + g.billNo + ':');
+      if (!reason) return;
+      const r = await api('saleReject', { billNo: g.billNo, reason: reason });
+      r.ok ? showSale(root, g.billNo) : alert(r.error);
+    } }, 'Reject'));
+  }
+  if (canDelete) {
+    actions.append(el('button', { class: 'danger', type: 'button', onclick: async () => {
+      if (!confirm('Delete ' + g.billNo + '? ' + (g.status === 'Approved' ? 'The stock will be put back and its payments removed. ' : '') + 'It is kept in the audit log.')) return;
+      const reason = prompt('Reason for deleting:');
+      if (!reason) return;
+      const r = await api('saleDelete', { billNo: g.billNo, reason: reason });
+      r.ok ? renderSales(root) : alert(r.error);
+    } }, 'Delete'));
+  }
+
+  const kv = (k, v) => el('div', {}, el('div', { class: 'muted', style: 'font-size:12px' }, k), el('div', {}, v === '' || v === null || v === undefined ? '-' : v));
+  const stat = (label, v) => el('div', {}, el('div', { class: 'muted', style: 'font-size:12px' }, label), el('div', { style: 'font-size:18px;font-weight:600' }, lkr(v)));
+
+  const heads = ['Item', 'Qty', 'Rate (LKR)', 'Line discount', 'Line amount'];
+  if (showCost) heads.push('Cost / kg', 'Profit');
+  const lineRows = j.lines.map(l => {
+    const tr = el('tr', {}, el('td', {}, l.itemName + ' (' + l.form + ')'), el('td', {}, lkr(l.qty)), el('td', {}, lkr(l.rate)),
+      el('td', {}, lkr(l.lineDiscount)), el('td', {}, lkr(l.lineAmount)));
+    if (showCost) {
+      tr.append(el('td', {}, l.cost === null ? '-' : lkr(l.cost)), el('td', {}, l.cost === null ? '-' : lkr(l.lineAmount - l.cost * l.qty)));
+    }
+    return tr;
+  });
+
+  const cards = [
+    el('div', { class: 'card' }, el('h2', {}, g.billNo), actions,
+      el('div', { class: 'grid' },
+        kv('Status', statusBadge(g.status)), kv('Payment', g.status === 'Approved' ? payBadge(g.payStatus) : '-'),
+        kv('Date', g.date), kv('Customer', g.customerName), kv('Salesman', g.salesmanName), kv('Sold from', g.storeName),
+        kv('Approved by', g.approvedBy), kv('Reject reason', g.rejectReason), kv('Remarks', g.remarks))),
+    el('div', { class: 'card' }, el('h2', {}, 'Items'),
+      el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, heads.map(h => el('th', {}, h)))), el('tbody', {}, lineRows)))),
+    el('div', { class: 'card' }, el('h2', {}, 'Totals (LKR)'),
+      el('div', { class: 'grid' }, stat('Gross total', g.gross), stat('Total discount', g.totalDiscount), stat('Net amount', g.net),
+        g.status === 'Approved' ? stat('Paid', g.paid) : stat('Received at billing', g.receivedNow),
+        g.status === 'Approved' ? stat('Balance due', balance) : stat('Will be on credit', Math.max(g.net - g.receivedNow, 0))))
+  ];
+
+  if (j.payments.length) {
+    cards.push(el('div', { class: 'card' }, el('h2', {}, 'Payments received'),
+      el('div', { class: 'scroll' }, el('table', {},
+        el('thead', {}, el('tr', {}, ['Receipt', 'Date', 'Method', 'Amount (LKR)', 'Recorded by', 'Remarks'].map(h => el('th', {}, h)))),
+        el('tbody', {}, j.payments.map(p => el('tr', {}, el('td', {}, p.id), el('td', {}, p.date), el('td', {}, p.method),
+          el('td', {}, lkr(p.amount)), el('td', {}, p.by), el('td', {}, p.remarks))))))));
+  }
+
+  if (canReceive) {
+    const amt = el('input', { type: 'number', min: '0', step: 'any', value: String(balance) });
+    const method = el('select', {}, ['Cash', 'Bank', 'Cheque'].map(m => el('option', { value: m }, m)));
+    const rem = el('input', { type: 'text' });
+    const msg = el('div', { class: 'err' });
+    const btn = el('button', { type: 'button' }, 'Record payment');
+    btn.addEventListener('click', () => busy(btn, async () => {
+      msg.textContent = '';
+      const r = await api('saleReceive', { billNo: g.billNo, amount: amt.value, method: method.value, remarks: rem.value });
+      if (!r.ok) { msg.textContent = r.error; return; }
+      showSale(root, g.billNo);
+    }));
+    cards.push(el('div', { class: 'card' }, el('h2', {}, 'Record a payment'),
+      el('div', { class: 'grid' }, field('Amount received (LKR)', amt), field('Method', method), field('Remarks', rem)), msg,
+      el('div', { style: 'margin-top:8px' }, btn)));
+  }
+  root.replaceChildren(...cards);
+}
+
+async function renderSaleForm(root, existing) {
+  root.replaceChildren(el('div', { class: 'card muted' }, 'Loading...'));
+  const res = await Promise.all([api('masterList', { master: 'customers' }), api('saleStock', {})]);
+  const bad = res.find(x => !x.ok);
+  if (bad) { root.replaceChildren(el('div', { class: 'card err' }, bad.error)); return; }
+  const customers = res[0].rows;
+  const stores = res[1].stores;
+  const stockRows = res[1].rows;
+  const back = () => (existing ? showSale(root, existing.sale.billNo) : renderSales(root));
+
+  if (!customers.length || !stores.length) {
+    root.replaceChildren(el('div', { class: 'card' }, el('div', { class: 'err' }, 'There must be at least one customer and one Store location first. Ask Accounts or a manager.'),
+      el('button', { class: 'sec', type: 'button', onclick: back }, 'Back')));
+    return;
+  }
+
+  const g = existing ? existing.sale : {};
+  const num = v => el('input', { type: 'number', min: '0', step: 'any', style: 'min-width:90px', value: (v === undefined || v === null || v === 0) ? '' : String(v) });
+  const n = v => Number(v) || 0;
+
+  const fDate = el('input', { type: 'date' }); fDate.value = g.date || todayStr();
+  const fCust = el('select', {}, [el('option', { value: '' }, 'Select customer')].concat(customers.map(r => el('option', { value: r.id }, r.values['Name']))));
+  fCust.value = g.customerId || '';
+  const fStore = el('select', {}, [el('option', { value: '' }, 'Select store')].concat(stores.map(s => el('option', { value: s.id }, s.name))));
+  fStore.value = g.storeId || (stores.length === 1 ? stores[0].id : '');
+  const fRem = el('input', { type: 'text' }); fRem.value = g.remarks || '';
+  const fDisc = num(g.billDiscount), fRecv = num(g.receivedNow);
+
+  const priceOf = {};
+  stockRows.forEach(r => { priceOf[r.storeId + '|' + r.itemId] = r.price; });
+
+  function itemOpts() {
+    return [el('option', { value: '' }, fStore.value ? 'Select item' : 'Select store first')].concat(
+      stockRows.filter(r => r.storeId === fStore.value).map(r =>
+        el('option', { value: r.itemId }, r.itemName + ' (' + r.form + ') - ' + lkr(r.qty) + ' kg - ' + lkr(r.price) + ' per kg')));
+  }
+
+  const lineRows = [];
+  const tbody = el('tbody', {});
+  const totals = el('div', { class: 'grid' });
+  const stat = (label, v) => el('div', {}, el('div', { class: 'muted', style: 'font-size:12px' }, label), el('div', { style: 'font-size:18px;font-weight:600' }, lkr(v)));
+
+  function recalc() {
+    const ls = lineRows.map(r => ({ qty: n(r.qty.value), rate: priceOf[fStore.value + '|' + r.sel.value] || 0, disc: n(r.disc.value) }));
+    const c = grCalc(ls, n(fDisc.value), 0);
+    ls.forEach((l, i) => { lineRows[i].rate.textContent = lkr(l.rate); lineRows[i].amt.textContent = lkr(l.net); });
+    totals.replaceChildren(stat('Gross total', c.gross), stat('Total discount', c.totalDisc), stat('Net amount', c.net),
+      stat('Received now', n(fRecv.value)), stat('On credit', Math.max(c.net - n(fRecv.value), 0)));
+  }
+  function refreshItems() {
+    lineRows.forEach(r => { const cur = r.sel.value; r.sel.replaceChildren(...itemOpts()); r.sel.value = cur; });
+    recalc();
+  }
+  function addLine(d) {
+    d = d || {};
+    const sel = el('select', { style: 'min-width:240px' }, itemOpts()); sel.value = d.itemId || '';
+    const r = { sel: sel, qty: num(d.qty), disc: num(d.lineDiscount), rate: el('span', {}, '0.00'), amt: el('span', {}, '0.00'),
+                rem: el('input', { type: 'text', placeholder: 'Remarks', style: 'min-width:120px' }) };
+    r.rem.value = d.remarks || '';
+    const del = el('button', { class: 'danger', type: 'button' }, 'X');
+    const tr = el('tr', {}, el('td', {}, r.sel), el('td', {}, r.qty), el('td', {}, r.rate), el('td', {}, r.disc), el('td', {}, r.amt), el('td', {}, r.rem), el('td', {}, del));
+    del.addEventListener('click', () => {
+      if (lineRows.length === 1) return;
+      lineRows.splice(lineRows.indexOf(r), 1); tr.remove(); recalc();
+    });
+    [r.sel, r.qty, r.disc].forEach(i => i.addEventListener('input', recalc));
+    lineRows.push(r); tbody.append(tr); recalc();
+  }
+  fStore.addEventListener('change', refreshItems);
+  [fDisc, fRecv].forEach(i => i.addEventListener('input', recalc));
+  (existing && existing.lines.length ? existing.lines : [{}]).forEach(addLine);
+
+  const msg = el('div', { class: 'err' });
+  const submit = el('button', { type: 'button' }, existing ? 'Save and resubmit' : 'Submit for approval');
+  submit.addEventListener('click', () => busy(submit, async () => {
+    msg.textContent = '';
+    const r = await api('saleSave', {
+      billNo: g.billNo || '',
+      header: { date: fDate.value, customerId: fCust.value, storeId: fStore.value, remarks: fRem.value,
+                billDiscount: fDisc.value, receivedNow: fRecv.value },
+      lines: lineRows.map(x => ({ itemId: x.sel.value, qty: x.qty.value, lineDiscount: x.disc.value, remarks: x.rem.value }))
+    });
+    if (!r.ok) { msg.textContent = r.error; return; }
+    showSale(root, r.billNo);
+  }));
+
+  root.replaceChildren(
+    el('div', { class: 'card' }, el('h2', {}, existing ? 'Edit ' + g.billNo : 'New Sales Bill'),
+      el('div', { class: 'grid' }, field('Date', fDate), field('Customer', fCust), field('Sell from (store)', fStore), field('Remarks', fRem))),
+    el('div', { class: 'card' }, el('h2', {}, 'Items'),
+      el('div', { class: 'scroll' }, el('table', { style: 'min-width:820px' },
+        el('thead', {}, el('tr', {}, ['Item', 'Qty (kg)', 'Rate (LKR)', 'Line discount', 'Line amount', 'Remarks', ''].map(h => el('th', {}, h)))), tbody)),
+      el('div', { style: 'margin-top:10px' }, el('button', { class: 'sec', type: 'button', onclick: () => addLine() }, '+ Add line')),
+      el('div', { class: 'muted', style: 'margin-top:10px;font-size:13px' }, 'The rate comes from the price list and cannot be changed here.')),
+    el('div', { class: 'card' }, el('h2', {}, 'Discount and payment (LKR)'),
+      el('div', { class: 'grid' }, field('Total discount (spread over all lines)', fDisc), field('Cash received now', fRecv)),
+      el('div', { style: 'margin-top:14px' }, totals)),
     el('div', { class: 'card' }, msg, el('div', { class: 'actions' }, submit, el('button', { class: 'sec', type: 'button', onclick: back }, 'Cancel'))));
 }
