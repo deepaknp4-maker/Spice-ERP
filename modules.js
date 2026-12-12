@@ -21,6 +21,18 @@ const MASTER_UI = {
     title: 'Customers',
     fields: [{ k: 'Name' }, { k: 'Phone' }, { k: 'Address' }, { k: 'Credit Limit', number: true }]
   },
+  staff: {
+    title: 'Staff',
+    fields: [
+      { k: 'Name' },
+      { k: 'Group', options: ['Salesman', 'Manager', 'IT Support', 'Office Staff', 'Grinding Staff'] },
+      { k: 'Position' },
+      { k: 'Phone' },
+      { k: 'Address' },
+      { k: 'Join Date', date: true },
+      { k: 'Monthly Salary (LKR)', number: true }
+    ]
+  },
   locations: {
     title: 'Locations',
     fields: [
@@ -35,9 +47,14 @@ const MASTER_EDIT = {
   items: ['IT', 'MANAGER'],
   suppliers: ['IT', 'MANAGER', 'ACCOUNTS'],
   customers: ['IT', 'MANAGER', 'ACCOUNTS'],
-  locations: ['IT', 'MANAGER', 'ACCOUNTS']
+  locations: ['IT', 'MANAGER', 'ACCOUNTS'],
+  staff: ['IT', 'MANAGER']
 };
 const MASTER_DELETE = ['IT', 'MANAGER'];
+const MASTER_DELETE_BY = { staff: ['IT'] };
+const MASTER_ACTIONS = {
+  staff: { list: 'hrStaffList', save: 'hrStaffSave', del: 'hrStaffDelete' }
+};
 
 function renderShell(root) {
   const tabs = [];
@@ -50,6 +67,9 @@ function renderShell(root) {
     tabs.push({ id: 'issue', label: 'Issues' });
     tabs.push({ id: 'mill', label: 'Grinding' });
     if (session.role !== 'ADMIN') tabs.push({ id: 'sales', label: 'Sales' });
+    if (['IT', 'MANAGER', 'GM', 'ACCOUNTS'].includes(session.role)) tabs.push({ id: 'targets', label: 'Targets' });
+    if (['IT', 'MANAGER', 'GM', 'ACCOUNTS'].includes(session.role)) tabs.push({ id: 'salary', label: 'Salary' });
+    if (['IT', 'MANAGER', 'GM'].includes(session.role)) tabs.push({ id: 'staff', label: 'Staff' });
     tabs.push({ id: 'stock', label: 'Stock' });
     ['items', 'suppliers', 'customers', 'locations'].forEach(k => tabs.push({ id: k, label: MASTER_UI[k].title }));
   }
@@ -65,6 +85,8 @@ function renderShell(root) {
     else if (id === 'issue') renderIssues(body);
     else if (id === 'mill') renderMill(body);
     else if (id === 'sales') renderSales(body);
+    else if (id === 'targets') renderTargets(body);
+    else if (id === 'salary') renderSalary(body);
     else if (id === 'stock') renderStock(body);
     else renderMaster(body, id);
   }
@@ -84,9 +106,10 @@ function renderShell(root) {
 async function renderMaster(root, key) {
   const ui = MASTER_UI[key];
   const canEdit = MASTER_EDIT[key].includes(session.role);
-  const canDelete = MASTER_DELETE.includes(session.role);
+  const canDelete = (MASTER_DELETE_BY[key] || MASTER_DELETE).includes(session.role);
+  const acts = MASTER_ACTIONS[key] || { list: 'masterList', save: 'masterSave', del: 'masterDelete' };
   root.replaceChildren(el('div', { class: 'card muted' }, 'Loading...'));
-  const j = await api('masterList', { master: key });
+  const j = await api(acts.list, { master: key });
   if (!j.ok) { root.replaceChildren(el('div', { class: 'card err' }, j.error)); return; }
 
   let editId = '';
@@ -101,7 +124,7 @@ async function renderMaster(root, key) {
     if (f.options) {
       inp = el('select', {}, f.options.map(o => el('option', { value: o }, o)));
     } else {
-      const props = { type: f.number ? 'number' : 'text', placeholder: f.hint || '' };
+      const props = { type: f.number ? 'number' : (f.date ? 'date' : 'text'), placeholder: f.hint || '' };
       if (f.number) { props.min = '0'; props.step = 'any'; }
       inp = el('input', props);
     }
@@ -133,7 +156,7 @@ async function renderMaster(root, key) {
     msg.textContent = '';
     const values = {};
     ui.fields.forEach(f => { values[f.k] = inputs[f.k].value; });
-    const r = await api('masterSave', { master: key, id: editId, values: values });
+    const r = await api(acts.save, { master: key, id: editId, values: values });
     if (!r.ok) { msg.textContent = r.error; return; }
     renderMaster(root, key);
   }));
@@ -142,7 +165,7 @@ async function renderMaster(root, key) {
     if (!confirm('Delete "' + (r.values['Name'] || r.id) + '"? The record is kept in the audit log.')) return;
     const reason = prompt('Reason for deleting:');
     if (reason === null) return;
-    const res = await api('masterDelete', { master: key, id: r.id, reason: reason });
+    const res = await api(acts.del, { master: key, id: r.id, reason: reason });
     res.ok ? renderMaster(root, key) : alert(res.error);
   }
 
@@ -847,6 +870,10 @@ async function renderSales(root) {
     el('div', { class: 'scroll' }, el('table', {},
       el('thead', {}, el('tr', {}, ['Bill No', 'Date', 'Customer', 'Salesman', 'Net (LKR)', 'Paid (LKR)', 'Payment', 'Status', ''].map(h => el('th', {}, h)))),
       tbody))));
+  if (session.role === 'SALES') {
+    const t = await api('hrTargetList', {});
+    if (t.ok && t.rows.length) root.prepend(targetCard(t.month, t.rows[0]));
+  }
 }
 
 async function renderDues(root) {
@@ -1058,4 +1085,126 @@ async function renderSaleForm(root, existing) {
       el('div', { class: 'grid' }, field('Total discount (spread over all lines)', fDisc), field('Cash received now', fRecv)),
       el('div', { style: 'margin-top:14px' }, totals)),
     el('div', { class: 'card' }, msg, el('div', { class: 'actions' }, submit, el('button', { class: 'sec', type: 'button', onclick: back }, 'Cancel'))));
+}
+
+/* ===== Targets ===== */
+function progressBar(pct) {
+  const color = pct >= 100 ? 'var(--ok)' : (pct >= 50 ? '#f9ab00' : 'var(--danger)');
+  return el('div', { style: 'min-width:140px;background:var(--border);border-radius:99px;height:12px;overflow:hidden' },
+    el('div', { style: 'height:100%;width:' + Math.min(Math.max(pct, 0), 100) + '%;background:' + color }));
+}
+
+function targetCard(month, r) {
+  const body = r.target > 0
+    ? [progressBar(r.pct),
+       el('div', { style: 'margin-top:6px' }, el('strong', {}, r.pct.toFixed(0) + '%'),
+         el('span', { class: 'muted' }, '  ' + lkr(r.achieved) + ' of ' + lkr(r.target) + ' LKR'))]
+    : [el('div', { class: 'muted' }, 'No target set for this month.')];
+  return el('div', { class: 'card' }, el('h2', {}, 'My target - ' + month), ...body);
+}
+
+async function renderTargets(root, month) {
+  month = month || todayStr().slice(0, 7);
+  root.replaceChildren(el('div', { class: 'card muted' }, 'Loading...'));
+  const j = await api('hrTargetList', { month: month });
+  if (!j.ok) { root.replaceChildren(el('div', { class: 'card err' }, j.error)); return; }
+  const canSet = session.role === 'IT';
+
+  const fMonth = el('input', { type: 'month', style: 'max-width:200px' }); fMonth.value = month;
+  fMonth.addEventListener('change', () => { if (fMonth.value) renderTargets(root, fMonth.value); });
+  const msg = el('div', { class: 'err' });
+
+  const rows = j.rows.map(r => {
+    const tr = el('tr', {}, el('td', {}, r.name),
+      el('td', {}, r.target > 0 ? lkr(r.target) : 'Not set'), el('td', {}, lkr(r.achieved)),
+      el('td', {}, el('div', { style: 'display:flex;align-items:center;gap:8px' }, progressBar(r.pct), el('strong', {}, r.target > 0 ? r.pct.toFixed(0) + '%' : '-'))));
+    if (canSet) {
+      const amt = el('input', { type: 'number', min: '0', step: 'any', style: 'min-width:120px', placeholder: 'New target', value: r.target > 0 ? String(r.target) : '' });
+      const save = el('button', { class: 'sec', type: 'button' }, 'Save');
+      save.addEventListener('click', () => busy(save, async () => {
+        msg.textContent = '';
+        const res = await api('hrTargetSave', { month: month, salesman: r.salesman, amount: amt.value });
+        if (!res.ok) { msg.textContent = res.error; return; }
+        renderTargets(root, month);
+      }));
+      tr.append(el('td', {}, el('div', { class: 'actions' }, amt, save)));
+    }
+    return tr;
+  });
+  if (!rows.length) rows.push(el('tr', {}, el('td', { colspan: '5', class: 'muted' }, 'No salesmen yet. Create a user with the SALES role first.')));
+
+  const top = el('div', { class: 'actions', style: 'margin-bottom:10px;align-items:center' }, fMonth);
+  if (canSet) {
+    const copy = el('button', { class: 'sec', type: 'button' }, 'Copy from previous month');
+    copy.addEventListener('click', () => busy(copy, async () => {
+      const res = await api('hrTargetCopy', { month: month });
+      if (!res.ok) { msg.textContent = res.error; return; }
+      renderTargets(root, month);
+    }));
+    top.append(copy);
+  }
+  const heads = ['Salesman', 'Target (LKR)', 'Achieved (LKR)', 'Progress'];
+  if (canSet) heads.push('Set target');
+  root.replaceChildren(el('div', { class: 'card' }, el('h2', {}, 'Salesman targets'), top, msg,
+    el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, heads.map(h => el('th', {}, h)))), el('tbody', {}, rows))),
+    el('div', { class: 'muted', style: 'margin-top:10px;font-size:13px' },
+      'Achieved = approved sales bills of the month. Green: target reached. Yellow: 50% or more. Red: below 50%.')));
+}
+
+/* ===== Salary ===== */
+async function renderSalary(root, month) {
+  month = month || todayStr().slice(0, 7);
+  root.replaceChildren(el('div', { class: 'card muted' }, 'Loading...'));
+  const j = await api('hrSalaryList', { month: month });
+  if (!j.ok) { root.replaceChildren(el('div', { class: 'card err' }, j.error)); return; }
+  const canPay = session.role === 'ACCOUNTS';
+  const canUndo = session.role === 'IT';
+
+  const fMonth = el('input', { type: 'month', style: 'max-width:200px' }); fMonth.value = month;
+  fMonth.addEventListener('change', () => { if (fMonth.value) renderSalary(root, fMonth.value); });
+  const method = el('select', { style: 'max-width:140px' }, ['Cash', 'Bank', 'Cheque'].map(m => el('option', { value: m }, m)));
+  const msg = el('div', { class: 'err' });
+
+  const rows = j.rows.map(r => {
+    const status = r.paid
+      ? el('span', { style: 'color:var(--ok);font-weight:600' }, '\u2713 Paid ' + r.paidDate)
+      : el('span', { style: 'color:var(--danger)' }, 'Unpaid');
+    const tr = el('tr', {}, el('td', {}, r.name), el('td', {}, r.group), el('td', {}, r.position), el('td', {}, lkr(r.salary)), el('td', {}, status));
+    const acts = el('div', { class: 'actions' });
+    if (!r.paid && canPay) {
+      const b = el('button', { type: 'button' }, 'Mark paid');
+      b.addEventListener('click', () => busy(b, async () => {
+        if (!confirm('Mark ' + r.name + ' as paid (' + lkr(r.salary) + ' LKR, ' + method.value + ') for ' + month + '?')) return;
+        const res = await api('hrSalaryPay', { month: month, staffId: r.staffId, method: method.value });
+        res.ok ? renderSalary(root, month) : (msg.textContent = res.error);
+      }));
+      acts.append(b);
+    }
+    if (r.paid && canUndo) {
+      const b = el('button', { class: 'danger', type: 'button' }, 'Undo');
+      b.addEventListener('click', async () => {
+        const reason = prompt('Reason for undoing this payment:');
+        if (!reason) return;
+        const res = await api('hrSalaryUnpay', { month: month, staffId: r.staffId, reason: reason });
+        res.ok ? renderSalary(root, month) : (msg.textContent = res.error);
+      });
+      acts.append(b);
+    }
+    tr.append(el('td', {}, acts));
+    return tr;
+  });
+  if (!rows.length) rows.push(el('tr', {}, el('td', { colspan: '6', class: 'muted' }, 'No staff added yet.')));
+
+  const total = j.rows.reduce((s, r) => s + r.salary, 0);
+  const paid = j.rows.filter(r => r.paid).reduce((s, r) => s + r.salary, 0);
+  const stat = (label, v) => el('div', {}, el('div', { class: 'muted', style: 'font-size:12px' }, label), el('div', { style: 'font-size:18px;font-weight:600' }, lkr(v)));
+
+  const top = el('div', { class: 'actions', style: 'margin-bottom:10px;align-items:center' }, fMonth);
+  if (canPay) top.append(el('span', { class: 'muted' }, 'Paid by:'), method);
+
+  root.replaceChildren(el('div', { class: 'card' }, el('h2', {}, 'Monthly salary'), top,
+    el('div', { class: 'grid', style: 'margin-bottom:12px' }, stat('Total salary', total), stat('Paid', paid), stat('Unpaid', total - paid)),
+    msg,
+    el('div', { class: 'scroll' }, el('table', {},
+      el('thead', {}, el('tr', {}, ['Name', 'Group', 'Position', 'Salary (LKR)', 'Status', ''].map(h => el('th', {}, h)))), el('tbody', {}, rows)))));
 }
