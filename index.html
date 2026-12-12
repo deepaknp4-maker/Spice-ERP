@@ -163,7 +163,8 @@ const ROLE_TEXT = {
   ACCOUNTS: 'Accounts: approve or reject Goods Receipts and Issues, record payments.',
   MANAGER: 'Manager: view stock, sales, profit and investors.',
   GM: 'General Manager: dashboard with graphs.',
-  IT: 'IT: user management and system control.'
+  IT: 'IT: user management and system control.',
+  SALES: 'Salesman: create sales bills and see your own bills.'
 };
 
 async function showHome() {
@@ -184,7 +185,7 @@ async function showHome() {
     el('div', { class: 'actions' },
       el('button', { class: 'sec', type: 'button', onclick: () => showChangePassword(false) }, 'Change password'), logout)));
 
-    renderShell(app);
+  renderShell(app);
 }
 
 /* ===== IT: user management ===== */
@@ -198,7 +199,7 @@ async function renderUserManagement(root) {
   const fUser = el('input', { type: 'text', autocapitalize: 'none' });
   const fName = el('input', { type: 'text' });
   const fMail = el('input', { type: 'email' });
-  const fRole = el('select', {}, ['ADMIN', 'ACCOUNTS', 'MANAGER', 'GM', 'IT'].map(r => el('option', { value: r }, r)));
+  const fRole = el('select', {}, ['ADMIN', 'ACCOUNTS', 'MANAGER', 'GM', 'IT', 'SALES'].map(r => el('option', { value: r }, r)));
   const fPass = el('input', { type: 'text', autocomplete: 'off', placeholder: 'Temporary password' });
   const create = el('button', { type: 'button' }, 'Create user');
   create.addEventListener('click', () => busy(create, async () => {
